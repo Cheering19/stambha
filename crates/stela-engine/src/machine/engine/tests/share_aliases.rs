@@ -291,3 +291,32 @@ fn shared_block_same_page_exit_to_unshared_target_settles_through_relative_tail(
     assert!(machine.code.blocks[alias].marks.alias());
     assert!(!machine.link(alias, MOVED + 0x10, ExitKind::Direct));
 }
+
+#[test]
+fn shared_block_handles_concurrently_retired_owner_via_ephemeral_alias() {
+    let mut machine = two_mappings(true);
+    let owners = fetch_all(&mut machine, BASE);
+    let owner = owners[0];
+    let expected_rows: Vec<u64> = row_pcs(&machine, owner)
+        .iter()
+        .map(|pc| pc + (MOVED - BASE))
+        .collect();
+
+    // Simulate another PE retiring the owner's arena part while this PE is
+    // still inside native execution: installed() is None, while get() and
+    // recovery() stay readable until this PE crosses its grace boundary.
+    machine.code.blocks.retire(owner);
+    assert!(machine.code.blocks.installed(owner).is_none());
+    assert!(machine.code.blocks.get(owner).is_some());
+
+    let alias = machine
+        .shared_block(owner, MOVED)
+        .expect("concurrently retired owner must not fatally stop the PE");
+    assert_ne!(alias, owner);
+    assert_eq!(machine.code.blocks[alias].pc, MOVED);
+    assert_eq!(row_pcs(&machine, alias), expected_rows);
+    assert_eq!(machine.statistics.share_aliases.failed, 0);
+
+    machine.release_ephemeral_alias();
+    assert!(!machine.code.blocks.record(alias).live());
+}
