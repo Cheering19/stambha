@@ -5682,12 +5682,20 @@ pub(super) fn pump_posted() {
 }
 
 /// A pump from a wait for the service's turn on the boot CPU, which runs no
-/// guest code meanwhile.
+/// guest code meanwhile. Avoids hammering `TURN`'s atomic CAS on every spin
+/// iteration of `gate::relax` while another core already holds the turn or no
+/// Linux work is ready, while still opening the boot CPU's interrupt window so
+/// GPU MSIs are delivered promptly.
 #[cfg(feature = "nvk")]
 fn pump_waiting() {
-    if installed().is_some_and(|gpu| ready_since(gpu, host::rdtsc()).is_some()) {
-        PUMPS.relaxed.fetch_add(1, Ordering::Relaxed);
+    let Some(gpu) = installed() else {
+        return;
+    };
+    native_irq::interrupt_window();
+    if TURN.holder().is_some() || ready_since(gpu, host::rdtsc()).is_none() {
+        return;
     }
+    PUMPS.relaxed.fetch_add(1, Ordering::Relaxed);
     pump();
 }
 
