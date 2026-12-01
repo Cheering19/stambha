@@ -368,7 +368,7 @@ pub(super) enum Maintenance {
 
 /// The code pages a mailbox keeps before it keeps one invalidation of
 /// every page instead: a PE that sleeps for minutes still reads its mail at
-/// once and from bounded memory (~16 KiB, matching [`MAIL_TLB_SCOPES`]),
+/// once and from bounded memory (1,024 entries, ~64 KiB per PE — 4x [`MAIL_TLB_SCOPES`]),
 /// while JIT bursts (e.g. WebKit/JSC `IC IVAU` across dozens or hundreds of
 /// 16 KiB pages) stay per-page instead of wiping the entire shared code board.
 const MAIL_SCOPES: usize = 16 * OUTGOING;
