@@ -5637,6 +5637,95 @@ fn serve_posted(gpu: &Installed, waiting: &dyn Fn() -> bool) -> Option<bool> {
     Some(stepped)
 }
 
+/// Run Linux on the boot CPU for a call it posted and waits for
+/// (`client::spin`), in bounded slices coordinated with [`TURN`] and
+/// `host_drivers_wanted` so slow calls (`fault`, `AMDGPU_GEM_VA`, etc.) do not
+/// monopolize `host_drivers` or starve `host_core` / APs.
+#[cfg(feature = "nvk")]
+fn serve_posted_boot(gpu: &Installed, waiting: &dyn Fn() -> bool) {
+    let me = this_processor();
+    let budget = gpu.tsc_after(POSTER_PUMP_NS);
+    while waiting() {
+        native_irq::interrupt_window();
+        let turn = match TURN.holder() {
+            Some(holder) if holder == me => None,
+            Some(_) => {
+                crate::native_mmio::shootdown::service();
+                core::hint::spin_loop();
+                continue;
+            }
+            None => match TURN.try_take(me) {
+                Some(held) => Some(held),
+                None => {
+                    crate::native_mmio::shootdown::service();
+                    core::hint::spin_loop();
+                    continue;
+                }
+            },
+        };
+        let started = host::rdtsc();
+        let ran = gpu.work.dispatch_linux(|runtime| {
+            let mut drained = false;
+            let mut cleared_pending = false;
+            let mut stepped = false;
+            while waiting() {
+                PENDING_SINCE.store(0, Ordering::Release);
+                cleared_pending |= gpu.events.pending.swap(false, Ordering::AcqRel);
+                gpu.advance_children();
+                client::start(gpu)?;
+                if !waiting() {
+                    break;
+                }
+                if runtime.step()? {
+                    stepped = true;
+                    client::children_stale();
+                    if host::rdtsc().wrapping_sub(started) >= budget
+                        || super::storage::host_drivers_wanted()
+                    {
+                        break;
+                    }
+                    continue;
+                }
+                // Nothing runnable right now; yield `host_drivers` if another
+                // core is waiting for it instead of idling while holding it.
+                if super::storage::host_drivers_wanted() {
+                    drained = true;
+                    break;
+                }
+                if runtime.step_or_idle()? {
+                    stepped = true;
+                    client::children_stale();
+                    if host::rdtsc().wrapping_sub(started) >= budget
+                        || super::storage::host_drivers_wanted()
+                    {
+                        break;
+                    }
+                } else {
+                    drained = true;
+                    break;
+                }
+            }
+            if !drained
+                && (cleared_pending || stepped)
+                && !gpu.events.pending.swap(true, Ordering::AcqRel)
+            {
+                PENDING_SINCE.store(host::rdtsc(), Ordering::Release);
+            }
+            update_next_deadline(gpu)?;
+            Ok(())
+        });
+        if let Some(turn) = turn
+            && turn.release(|| gpu.events.pending.load(Ordering::Acquire))
+        {
+            call_for_work();
+        }
+        if let Err(error) = ran {
+            output::fatal(format_args!("the host's Linux environment failed: {error}"));
+        }
+        crate::native_mmio::shootdown::service();
+    }
+}
+
 /// How long a poster that found nothing to run ([`serve_posted`]) spins
 /// before it enters again: with work raised or due, which the processor it
 /// woke may be taking, and without, for a call no other processor took.
