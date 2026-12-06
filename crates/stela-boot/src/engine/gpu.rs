@@ -5615,11 +5615,11 @@ fn serve_posted(gpu: &Installed, waiting: &dyn Fn() -> bool) -> Option<bool> {
             }
         }
         // Only a step that found nothing left to run proves the Linux queue
-        // is empty; on any earlier exit, re-arm pending with a fresh timestamp
-        // so the next pump drains any remaining tasks without tripping forced
-        // fallback from stale age.
-        if !drained
-            && (cleared_pending || stepped)
+        // is empty; on any earlier exit, or if a look/loss check became due
+        // after we cleared `events.pending` without running the look, re-arm
+        // pending with a fresh timestamp so the next pump serves it.
+        let look_needed = (cleared_pending || stepped) && look_pending(host::rdtsc());
+        if ((!drained && (cleared_pending || stepped)) || look_needed)
             && !gpu.events.pending.swap(true, Ordering::AcqRel)
         {
             PENDING_SINCE.store(host::rdtsc(), Ordering::Release);
@@ -5705,8 +5705,8 @@ fn serve_posted_boot(gpu: &Installed, waiting: &dyn Fn() -> bool) {
                     break;
                 }
             }
-            if !drained
-                && (cleared_pending || stepped)
+            let look_needed = (cleared_pending || stepped) && look_pending(host::rdtsc());
+            if ((!drained && (cleared_pending || stepped)) || look_needed)
                 && !gpu.events.pending.swap(true, Ordering::AcqRel)
             {
                 PENDING_SINCE.store(host::rdtsc(), Ordering::Release);
@@ -6162,6 +6162,15 @@ fn look_due(gpu: &Installed) -> Look {
     } else {
         Look::Device
     }
+}
+
+#[cfg(feature = "nvk")]
+/// Whether a device/waiter look or loss check is pending without consuming its flags.
+fn look_pending(now: u64) -> bool {
+    LOOKED.load(Ordering::Relaxed) != FIRED.load(Ordering::Acquire)
+        || LOOK.load(Ordering::Acquire)
+        || gate::loss_due()
+        || now >= NEXT_LOOK.load(Ordering::Relaxed)
 }
 
 #[cfg(feature = "nvk")]
