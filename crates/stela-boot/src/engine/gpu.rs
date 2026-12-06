@@ -6058,10 +6058,11 @@ fn look_due(gpu: &Installed) -> Look {
 }
 
 #[cfg(feature = "nvk")]
-/// Whether a device/waiter look is pending without consuming its flags.
+/// Whether a device/waiter look or loss check is pending without consuming its flags.
 fn look_pending(now: u64) -> bool {
     LOOKED.load(Ordering::Relaxed) != FIRED.load(Ordering::Acquire)
         || LOOK.load(Ordering::Acquire)
+        || gate::loss_due()
         || now >= NEXT_LOOK.load(Ordering::Relaxed)
 }
 
